@@ -24,6 +24,7 @@ namespace CodeWalker
             bool projectmode = false;
             bool vehiclesmode = false;
             bool pedsmode = false;
+            bool d3d12testmode = false;
             if ((args != null) && (args.Length > 0))
             {
                 foreach (string arg in args)
@@ -49,15 +50,25 @@ namespace CodeWalker
                     {
                         pedsmode = true;
                     }
+                    if (argl == "d3d12test")
+                    {
+                        d3d12testmode = true;
+                    }
                 }
             }
-
-            EnsureJumpList();
 
             //Application.SetHighDpiMode(HighDpiMode.SystemAware);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
+            if (d3d12testmode)
+            {
+                //D3D12 migration checkpoint -- no GTA content involved, skip the folder check.
+                Application.Run(new Rendering.D3D12TestForm());
+                return;
+            }
+
+            EnsureJumpList();
 
             // Always check the GTA folder first thing
             if (!GTAFolder.UpdateGTAFolder(Properties.Settings.Default.RememberGTAFolder))
