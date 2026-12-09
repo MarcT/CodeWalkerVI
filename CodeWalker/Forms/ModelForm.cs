@@ -240,7 +240,7 @@ namespace CodeWalker.Forms
 
 
             formopen = true;
-            new Thread(new ThreadStart(ContentThread)).Start();
+            new Thread(new ThreadStart(ContentThread)) { IsBackground = true }.Start();
 
             frametimer.Start();
         }

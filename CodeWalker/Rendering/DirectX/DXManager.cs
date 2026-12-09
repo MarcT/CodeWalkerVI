@@ -273,7 +273,7 @@ namespace CodeWalker.Rendering
         private void StartRenderLoop()
         {
             Running = true;
-            new Thread(new ThreadStart(RenderLoop)).Start();
+            new Thread(new ThreadStart(RenderLoop)) { IsBackground = true }.Start();
         }
         private void RenderLoop()
         {
