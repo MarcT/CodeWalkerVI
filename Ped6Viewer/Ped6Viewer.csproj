@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AssemblyName>CodeWalker Ped6 Viewer</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\CodeWalker.Core\CodeWalker.Core.csproj" />
+    <ProjectReference Include="..\CodeWalker\CodeWalker.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Shared with "CodeWalker RPF6 Explorer" (Rpf9Explorer project) and
+         CodeWalker6: kept as a single source file there and linked here
+         rather than copied, so camera/projection fixes only need to happen
+         in one place. -->
+    <Compile Include="..\Rpf9Explorer\WireframeViewport.cs" Link="WireframeViewport.cs" />
+    <Compile Include="..\Rpf9Explorer\Rpf9ContentReader.cs" Link="Rpf9ContentReader.cs" />
+    <!-- Round 10: round 9's SoftBodyViz.cs rendering-adapter prototype,
+         linked the same way as the two files above so Ped6Viewer's new
+         soft-body inspection panel (SoftBodyPanelForm.cs) can call it
+         without duplicating any of its logic. -->
+    <Compile Include="..\Rpf9Explorer\SoftBodyViz.cs" Link="SoftBodyViz.cs" />
+  </ItemGroup>
+</Project>

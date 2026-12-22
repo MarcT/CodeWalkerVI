@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AssemblyName>CodeWalker6</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\CodeWalker.Core\CodeWalker.Core.csproj" />
+    <ProjectReference Include="..\CodeWalker\CodeWalker.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Shared with "CodeWalker RPF6 Explorer" (Rpf9Explorer project): kept
+         as a single source file there and linked here rather than copied, so
+         camera/projection fixes only need to happen in one place. -->
+    <Compile Include="..\Rpf9Explorer\WireframeViewport.cs" Link="WireframeViewport.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Prebuilt .cso shaders live at ..\Shaders (checked in, not compiled by
+         this build); ShaderManager loads them exe-relative (PathUtil.AppPath),
+         so any EXE project referencing CodeWalker.csproj's Renderer needs its
+         own copy of them in its own output folder; see the same fix in
+         CodeWalker.RPFExplorer.csproj. -->
+    <None Include="..\Shaders\**\*.cso">
+      <Link>Shaders\%(RecursiveDir)%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+</Project>
