@@ -59,13 +59,29 @@ namespace CodeWalker
         {
             InitializeComponent();
 
+            // RPF9 (GTA VI) entry names are joaat hashes only, never embedded
+            // strings -- RpfFile.cs resolves them through Rpf9HashDict.Shared,
+            // which on its own only carries the small hand-verified built-in
+            // table. These three files are the full mined dictionary (same
+            // ones Rpf9Explorer's MainForm.cs loads); merging them here gets
+            // this, the real RPF Explorer, the same name coverage.
+            try
+            {
+                var repoRoot = @"C:\project\rpfextract\gta6-namehash";
+                var durtyFree = @"C:\project\rpfextract\gta6-durtyfree\names.json";
+                Rpf9HashDict.MergeJsonFiles(
+                    durtyFree,
+                    Path.Combine(repoRoot, "dictionary.json"),
+                    Path.Combine(repoRoot, "confirmed.json"));
+            }
+            catch { /* best-effort only -- built-in names still work without this */ }
+
             SetTheme(Settings.Default.ExplorerWindowTheme, false);
 
             ShowMainListViewPathColumn(false);
 
             LoadSettings();
 
-            GTAFolder.UpdateEnhancedFormTitle(this);
         }
 
         private void SetTheme(string themestr, bool changing = true)
@@ -177,10 +193,12 @@ namespace CodeWalker
 
             InitFileTypes();
 
-            // This is probably not necessary now that the GTA folder is checked 
-            // in the Program.cs when the game is initiated, but we will leave it 
-            // here for now to make sure 
-            if(!GTAFolder.UpdateGTAFolder(true))
+            // This fork's default root is now the GTA VI (RPF9) install folder, not
+            // GTAV -- see RPF9_NOTES.md's phase-out plan. Unlike GTAFolder there's no
+            // AES key to preload here (RPF9 resolves its own crypto lazily per-archive
+            // via Rpf9CryptoCache), so nothing blocks RefreshMainTreeView the way a
+            // failed GTA5Keys.LoadFromPath used to.
+            if(!GTA6Folder.UpdateGTA6Folder(true))
             {
                 Close();
                 return;
@@ -189,21 +207,13 @@ namespace CodeWalker
 
             Task.Run(() =>
             {
-                try
-                {
-                    GTA5Keys.LoadFromPath(GTAFolder.CurrentGTAFolder, GTAFolder.IsGen9, Settings.Default.Key);
-                }
-                catch
-                {
-                    UpdateStatus("Unable to load gta5.exe!");
-                    return;
-                }
-
                 RefreshMainTreeView();
 
                 UpdateStatus("Scan complete.");
 
-                InitFileCache();
+                // No eager GameFileCache.Init here any more: that's the GTA5 (RPF7)
+                // dictionary/archetype scan, meaningless over a GTA VI root. It still
+                // initialises lazily via GetFileCache() if a GTA5-format viewer asks.
 
                 while (!IsDisposed) //run the file cache content thread until the form exits.
                 {
@@ -378,7 +388,7 @@ namespace CodeWalker
 
         public void ConfigureGame()
         {
-            var result = GTAFolder.UpdateGTAFolder(false, false);
+            var result = GTA6Folder.UpdateGTA6Folder(false);
             if (result)
             {
                 MessageBox.Show("Please restart CodeWalker to use the new folder.");
@@ -723,9 +733,9 @@ namespace CodeWalker
             UpdateStatus("Scanning...");
 
             var root = new MainTreeFolder();
-            root.FullPath = GTAFolder.GetCurrentGTAFolderWithTrailingSlash();
+            root.FullPath = GTA6Folder.GetCurrentGTA6FolderWithTrailingSlash();
             root.Path = "";
-            root.Name = "GTA V";
+            root.Name = "GTA VI";
             RootFolder = root;
 
             RefreshMainTreeViewRoot(root);
@@ -754,6 +764,8 @@ namespace CodeWalker
 
 
             Ready = true;
+
+            Rpf9NameCache.Save();
 
             MainTreeViewRefreshComplete();
         }
@@ -872,7 +884,7 @@ namespace CodeWalker
         }
         private void RecurseMainTreeViewRPF(MainTreeFolder f, List<RpfFile> allRpfs, string rootpath = null)
         {
-            var gamepath = GTAFolder.GetCurrentGTAFolderWithTrailingSlash();
+            var gamepath = GTA6Folder.GetCurrentGTA6FolderWithTrailingSlash();
             if (rootpath == null)
             {
                 rootpath = gamepath;
@@ -1213,7 +1225,7 @@ namespace CodeWalker
             if (newrpf == null) return;
 
             //an RPF file was imported. add its structure to the UI!
-            var rootpath = GTAFolder.GetCurrentGTAFolderWithTrailingSlash();
+            var rootpath = GTA6Folder.GetCurrentGTA6FolderWithTrailingSlash();
             var tnf = CreateRpfTreeFolder(newrpf, newrpf.Path, rootpath + newrpf.Path);
             CurrentFolder.AddChildToHierarchy(tnf);
             var pfolder = tnf.Parent;
@@ -1237,7 +1249,7 @@ namespace CodeWalker
         {
             if ((entry == null) || (parentrpffldr == null)) return;
 
-            var rootpath = GTAFolder.GetCurrentGTAFolderWithTrailingSlash();
+            var rootpath = GTA6Folder.GetCurrentGTA6FolderWithTrailingSlash();
             var tnf = CreateRpfDirTreeFolder(entry, entry.Path, rootpath + entry.Path);
             CurrentFolder.AddChildToHierarchy(tnf);
 
@@ -1615,9 +1627,20 @@ namespace CodeWalker
                 var ft = item.FileType;
                 var fe = item.File;
                 if (fe == null)
-                { 
+                {
                     //this should only happen when opening a file from filesystem...
                     fe = CreateFileEntry(name, path, ref data);
+                }
+
+                if ((fe != null) && fe.Rpf9RealOffset.HasValue)
+                {
+                    //RPF9 (GTA VI) resources are a completely different binary encoding
+                    //from the GTA5 formats every case below parses (YdrFile, YtdFile,
+                    //...) -- feeding RPF9 bytes into one of those would just fail or
+                    //produce garbage, extension coincidences aside. Route to the RPF9
+                    //decoder/viewer instead, before any of that dispatch runs.
+                    ViewRpf9(name, fe);
+                    return;
                 }
 
                 switch (ft.DefaultAction)
@@ -1755,6 +1778,86 @@ namespace CodeWalker
             HexForm f = new HexForm();
             f.Show();
             f.LoadData(name, path, data);
+        }
+        private void ViewRpf9(string name, RpfFileEntry e)
+        {
+            Rpf9DecodedView decoded;
+            try
+            {
+                decoded = Rpf9ViewDecode.Decode(e.File, e);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, $"Failed to decode RPF9 entry: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+
+            if (!decoded.HasViewableContent)
+            {
+                string reason = decoded.DecodeError != null ? decoded.DecodeError.Message
+                    : decoded.WorldFile != null ? "this is a world file (entities/archetypes) -- use CodeWalker6 (separate app) to see it resolved and streamed, not a single drawable/bound"
+                    : "no model or collision bound was found in this entry -- use View Hex instead";
+                MessageBox.Show(this, reason, "Nothing to view", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            if (decoded.Collision != null)
+            {
+                // Route collision bounds through the real D3D11 ModelForm/Renderer
+                // pipeline (solid-shaded, like a real GTA5 .ybn) instead of the GDI
+                // wireframe viewer -- see Rpf9CollisionToBound for why only bounds,
+                // not drawables, go this way for now (drawables need a full shader/
+                // texture pipeline the bound renderer doesn't).
+                try
+                {
+                    var ybn = Rpf9CollisionToBound.Build(decoded.Collision, name);
+                    var mf = new ModelForm(this);
+                    mf.Show();
+                    mf.LoadModel(ybn);
+
+                    // Added on top of ModelForm rather than inside it: ModelForm has no
+                    // RPF9 export of its own, and ObjExport.ExportCollision needs the
+                    // original Rpf9Collision (positions/indices per material), not the
+                    // synthetic GTA5 Bounds graph built just to drive the renderer.
+                    var exportBtn = new Button
+                    {
+                        Text = "Export OBJ...",
+                        AutoSize = true,
+                        Top = 4,
+                        Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                        TabStop = false, // don't steal focus from the form's own "  >>  " collapse toggle at top-left
+                        FlatStyle = FlatStyle.System, // native Win32 button -- avoids WinForms' owner-drawn Win11 accent-blue focus ring
+                        UseVisualStyleBackColor = true,
+                        BackColor = SystemColors.Control,
+                        ForeColor = SystemColors.ControlText,
+                    };
+                    exportBtn.Click += (s, args) =>
+                    {
+                        using (var dlg = new SaveFileDialog { Filter = "Wavefront OBJ (*.obj)|*.obj", FileName = $"{name}.obj" })
+                        {
+                            if (dlg.ShowDialog(mf) != DialogResult.OK) return;
+                            ObjExport.ExportCollision(decoded.Collision, dlg.FileName);
+                            MessageBox.Show(mf, "Exported. Open in Blender via File > Import > Wavefront (.obj).", "Export OBJ", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        }
+                    };
+                    mf.Controls.Add(exportBtn);
+                    exportBtn.Left = mf.ClientSize.Width - exportBtn.Width - 8;
+                    exportBtn.BringToFront();
+                }
+                catch (Exception ex)
+                {
+                    // Bound-detection (Rpf9Bounds.IsBound) is a content heuristic, not a
+                    // guarantee -- a false positive can hand us a Collision with a
+                    // nonsensical/huge mesh. Catching here turns that into a visible
+                    // message instead of a native-crash-shaped silent app exit, so a bad
+                    // entry is diagnosable instead of unreproducible.
+                    MessageBox.Show(this, $"Failed to build/render the collision bound: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+                return;
+            }
+
+            var f = new Rpf9ViewerForm(name, decoded);
+            f.Show(this);
         }
         private void ViewXml(string name, string path, byte[] data, RpfFileEntry e)
         {
@@ -2157,7 +2260,7 @@ namespace CodeWalker
         private void CopyToModsFolder()
         {
             if (CurrentFolder == null) return;
-            var rootpath = GTAFolder.GetCurrentGTAFolderWithTrailingSlash();
+            var rootpath = GTA6Folder.GetCurrentGTA6FolderWithTrailingSlash();
             var modspath = rootpath + "mods\\";
             var curpath = CurrentFolder.FullPath;
             var rpfpath = CurrentFolder.GetCurrentRpfFile()?.GetPhysicalFilePath();
@@ -2628,7 +2731,7 @@ namespace CodeWalker
             MainTreeFolder node = null;
             MainTreeFolder cnode = null;
             string cpath = (string.IsNullOrEmpty(CurrentFolder.Path) ? "" : CurrentFolder.Path + "\\");
-            var rootpath = GTAFolder.GetCurrentGTAFolderWithTrailingSlash();
+            var rootpath = GTA6Folder.GetCurrentGTA6FolderWithTrailingSlash();
             var csubpath = "";
 
             foreach (var name in fnames)
@@ -2737,7 +2840,7 @@ namespace CodeWalker
                 else
                 {
                     //adding a new RPF in the filesystem
-                    newrpf = RpfFile.CreateNew(GTAFolder.CurrentGTAFolder, relpath, encryption);
+                    newrpf = RpfFile.CreateNew(GTA6Folder.CurrentGTA6Folder, relpath, encryption);
                 }
             }
             catch (Exception ex)
@@ -2749,7 +2852,7 @@ namespace CodeWalker
 
             if (newrpf != null)
             {
-                var node = CreateRpfTreeFolder(newrpf, newrpf.Path, GTAFolder.GetCurrentGTAFolderWithTrailingSlash() + newrpf.Path);
+                var node = CreateRpfTreeFolder(newrpf, newrpf.Path, GTA6Folder.GetCurrentGTA6FolderWithTrailingSlash() + newrpf.Path);
                 RecurseMainTreeViewRPF(node, AllRpfs);
                 AddNewFolderTreeNode(node);
             }
@@ -3191,7 +3294,7 @@ namespace CodeWalker
         {
             if (MainListView.SelectedIndices.Count == 0)
             {
-                Clipboard.SetText(CurrentFolder?.FullPath ?? GTAFolder.GetCurrentGTAFolderWithTrailingSlash());
+                Clipboard.SetText(CurrentFolder?.FullPath ?? GTA6Folder.GetCurrentGTA6FolderWithTrailingSlash());
             }
             else if (MainListView.SelectedIndices.Count == 1)
             {
@@ -3571,7 +3674,9 @@ namespace CodeWalker
             {
                 RefreshMainTreeViewRoot(root);
 
-                Invoke(new Action(() => 
+                Rpf9NameCache.Save();
+
+                Invoke(new Action(() =>
                 {
                     MainTreeView.SelectedNode = root.TreeNode;
                 }));
@@ -4205,7 +4310,7 @@ namespace CodeWalker
         private void TreeContextWinExplorerMenu_Click(object sender, EventArgs e)
         {
             var folder = MainTreeView.SelectedNode?.Tag as MainTreeFolder;
-            var path = folder?.FullPath ?? GTAFolder.GetCurrentGTAFolderWithTrailingSlash();
+            var path = folder?.FullPath ?? GTA6Folder.GetCurrentGTA6FolderWithTrailingSlash();
             ShowInExplorer(path);
         }
 
@@ -4624,7 +4729,7 @@ namespace CodeWalker
             if (ListItems == null)
             {
                 ListItems = new List<MainListItem>();
-                var rootpath = GTAFolder.GetCurrentGTAFolderWithTrailingSlash();
+                var rootpath = GTA6Folder.GetCurrentGTA6FolderWithTrailingSlash();
 
                 if (Children != null)
                 {
@@ -4686,7 +4791,7 @@ namespace CodeWalker
                 resultcount++;
             }
 
-            var rootpath = GTAFolder.GetCurrentGTAFolderWithTrailingSlash();
+            var rootpath = GTA6Folder.GetCurrentGTA6FolderWithTrailingSlash();
 
             if (Files != null)
             {

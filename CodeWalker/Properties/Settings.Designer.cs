@@ -986,5 +986,17 @@ namespace CodeWalker.Properties {
                 this["GTAGen9"] = value;
             }
         }
+
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("")]
+        public string GTA6Folder {
+            get {
+                return ((string)(this["GTA6Folder"]));
+            }
+            set {
+                this["GTA6Folder"] = value;
+            }
+        }
     }
 }
