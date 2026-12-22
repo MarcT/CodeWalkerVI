@@ -88,6 +88,7 @@ namespace CodeWalker.World
 
             XmlDocument cloudsxml = rpfman.GetFileXml(filename);
             XmlDocument cloudskfxml = rpfman.GetFileXml(kffilename);
+            if (cloudsxml.DocumentElement == null || cloudskfxml.DocumentElement == null) return; // no GTA5 common.rpf loaded (eg. a GTA6-only folder) -- GetFileXml returns an empty doc, not null, on a missing file
 
             HatManager = new CloudHatManager();
             HatManager.Init(cloudsxml.DocumentElement); //CloudHatManager

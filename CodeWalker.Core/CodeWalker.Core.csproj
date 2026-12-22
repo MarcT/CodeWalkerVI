@@ -7,6 +7,8 @@
   <ItemGroup>
     <PackageReference Include="SharpDX" Version="4.2.0" />
     <PackageReference Include="SharpDX.Mathematics" Version="4.2.0" />
+    <PackageReference Include="SharpZipLib" Version="1.4.2" />
+    <PackageReference Include="System.Text.Json" Version="8.0.5" />
   </ItemGroup>
 
   <ItemGroup>
@@ -15,6 +17,21 @@
 
   <ItemGroup>
     <Resource Include="Resources\magic.dat" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="GameFiles\Utils\bcpack_data\bc3.json">
+      <LogicalName>Rpf9BcPack.bc3.json</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="GameFiles\Utils\bcpack_data\bc4.json">
+      <LogicalName>Rpf9BcPack.bc4.json</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="GameFiles\Utils\bcpack_data\bc5.json">
+      <LogicalName>Rpf9BcPack.bc5.json</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="GameFiles\Utils\bcpack_data\bc7.json">
+      <LogicalName>Rpf9BcPack.bc7.json</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 
   <ItemGroup>

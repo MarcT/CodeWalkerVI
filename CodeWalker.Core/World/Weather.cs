@@ -45,6 +45,7 @@ namespace CodeWalker.World
             XmlDocument weatherxml = rpfman.GetFileXml(filename);
 
             XmlElement weather = weatherxml.DocumentElement;
+            if (weather == null) return; // no GTA5 common.rpf loaded (eg. a GTA6-only folder) -- GetFileXml returns an empty doc, not null, on a missing file
 
             XmlNodeList weathergpufx = weather.SelectNodes("WeatherGpuFx/Item");
             WeatherGpuFx.Clear();

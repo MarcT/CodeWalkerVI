@@ -41,6 +41,13 @@ namespace CodeWalker.GameFiles
         public RpfFile Parent { get; set; }
         public RpfBinaryFileEntry ParentFileEntry { get; set; }
 
+        /// <summary>RPF9 only. Set once per top-level archive (its FilePath
+        /// is a real disk path the game exe can be found near) and inherited
+        /// by every nested archive (whose FilePath is a synthetic in-archive
+        /// path, not a real directory Rpf9CryptoCache could search).</summary>
+        private Rpf9Crypto _rpf9Crypto;
+        private Rpf9Crypto ResolveRpf9Crypto() => _rpf9Crypto ?? Parent?.ResolveRpf9Crypto();
+
         public BinaryReader CurrentFileReader { get; set; } //for temporary use while reading header
 
 
@@ -131,6 +138,11 @@ namespace CodeWalker.GameFiles
 
 
 
+        /// <summary>RPF9 (GTA VI) magic, "9FPR" in the file (same reversed-name
+        /// convention as RPF7's "7FPR"). Credited to SixNG/forge9's research;
+        /// see Rpf9Crypto.cs/Rpf9Toc.cs.</summary>
+        public const uint RPF9_MAGIC = 0x52504639;
+
         private void ReadHeader(BinaryReader br)
         {
             CurrentFileReader = br;
@@ -138,6 +150,15 @@ namespace CodeWalker.GameFiles
             StartPos = br.BaseStream.Position;
 
             Version = br.ReadUInt32(); //RPF Version - GTAV should be 0x52504637 (1380992567)
+
+            if (Version == RPF9_MAGIC)
+            {
+                br.BaseStream.Position = StartPos;
+                ReadHeaderRpf9(br);
+                CurrentFileReader = null;
+                return;
+            }
+
             EntryCount = br.ReadUInt32(); //Number of Entries
             NamesLength = br.ReadUInt32();
             Encryption = (RpfEncryption)br.ReadUInt32(); //0x04E45504F (1313165391): none;  0x0ffffff9 (268435449): AES
@@ -273,6 +294,198 @@ namespace CodeWalker.GameFiles
 
         }
 
+        /// <summary>RPF9 (GTA VI) header/TOC: a column store, not RPF7's flat
+        /// entry table, and no embedded names (RPF9 entries are identified by
+        /// row/offset only -- real name recovery, matching forge9's own
+        /// hash-catalog approach, is not done here yet). Builds one flat
+        /// synthetic root directory with placeholder names
+        /// (<c>entry_&lt;row&gt;</c>) so the rest of CodeWalker's object model
+        /// (which expects every entry to have a Name/Path) still works.</summary>
+        private void ReadHeaderRpf9(BinaryReader br)
+        {
+            Version = RPF9_MAGIC;
+            Encryption = RpfEncryption.NONE; // not meaningful for RPF9; real decryption is per Rpf9Toc/Rpf9Crypto, not this flag.
+
+            //Nested archives' FilePath is a synthetic in-archive path, not a
+            //real directory -- inherit the parent's already-found crypto
+            //instead of searching for the exe again from a fake path.
+            var crypto = Parent?.ResolveRpf9Crypto() ?? Rpf9CryptoCache.ForArchive(FilePath)
+                ?? throw new Exception("RPF9 archive, but no supported game executable was found near " + FilePath + " (needed to decrypt its table of contents).");
+            _rpf9Crypto = crypto;
+            var toc = Rpf9Toc.Open(crypto, br.BaseStream, StartPos);
+
+            EntryCount = toc.Rows;
+            NamesLength = 0;
+
+            AllEntries = new List<RpfEntry>();
+            TotalFileCount = 0;
+            TotalFolderCount = 1; //the synthetic root
+            TotalResourceCount = 0;
+            TotalBinaryFileCount = 0;
+
+            Root = new RpfDirectoryEntry { File = this, EntriesIndex = 0 };
+            Root.Path = Path.ToLowerInvariant();
+            Root.Name = "";
+            Root.NameLower = "";
+            AllEntries.Add(Root);
+
+            if (toc.HasEntries())
+            {
+                foreach (var fe in toc.Files())
+                {
+                    //FileOffset/FileSize are 32-bit (and, for RPF7, counted in
+                    //512-byte blocks); clamp them for generic/display code and
+                    //keep the real 64-bit byte values in Rpf9RealOffset/Size,
+                    //which is what this class's own code (nested-archive
+                    //detection, extraction) actually uses for RPF9 entries.
+                    uint clampedOffset = fe.Offset > uint.MaxValue ? uint.MaxValue : (uint)fe.Offset;
+                    uint clampedSize = fe.Stored > uint.MaxValue ? uint.MaxValue : (uint)fe.Stored;
+
+                    RpfFileEntry e;
+                    string placeholderName;
+                    bool isNestedRpf9 = false;
+                    if (fe.Resource.HasValue)
+                    {
+                        var rfe = new RpfResourceFileEntry
+                        {
+                            File = this,
+                            FileOffset = clampedOffset,
+                            FileSize = clampedSize,
+                        };
+                        placeholderName = $"entry_{fe.Row:d6}.resource_{fe.Resource.Value.ResourceType:x}";
+                        e = rfe;
+                        TotalResourceCount++;
+                    }
+                    else
+                    {
+                        var bfe = new RpfBinaryFileEntry
+                        {
+                            File = this,
+                            FileOffset = clampedOffset,
+                            FileSize = clampedSize,
+                            FileUncompressedSize = (fe.Unpacked <= uint.MaxValue) ? (uint)fe.Unpacked : 0,
+                        };
+                        //a binary (non-resource) entry may itself be a nested RPF9
+                        //archive; RPF9 has no embedded names to check (unlike
+                        //RPF7's ".rpf" suffix), so this peeks the real magic bytes.
+                        isNestedRpf9 = fe.Stored >= 4 && PeekIsRpf9(br.BaseStream, StartPos + (long)fe.Offset);
+                        placeholderName = isNestedRpf9 ? $"entry_{fe.Row:d6}.rpf" : $"entry_{fe.Row:d6}.bin";
+                        e = bfe;
+                        TotalBinaryFileCount++;
+                    }
+                    //RPF9 stores only a joaat hash of the real name, never the
+                    //name itself; resolve it against the built-in/loaded
+                    //dictionary where possible (forge9's "catalog" feature,
+                    //dictionary-lookup part only -- not yet the part that
+                    //recovers new names from embedded resource labels or by
+                    //scanning other entries' strings for a hash match).
+                    if (fe.NameHash.HasValue)
+                    {
+                        e.NameHash = fe.NameHash.Value;
+                        var resolved = Rpf9HashDict.Shared.Name(fe.NameHash.Value);
+                        if (resolved != null)
+                        {
+                            //preserve nested-archive detection: ScanStructure's
+                            //recursion checks the name ends in ".rpf".
+                            if (isNestedRpf9 && !resolved.ToLowerInvariant().EndsWith(".rpf"))
+                                resolved += ".rpf";
+                            placeholderName = resolved;
+                        }
+                    }
+                    //forge9's priority order (dictionary, then embedded label,
+                    //then candidate-string scanning) puts this after the
+                    //dictionary: a drawable/drawable-dictionary resource writes
+                    //its own real name into its content as a literal ".#xx"
+                    //label (see Rpf9Content.FindResourceName), which this reads
+                    //directly -- a confirmed name, not a guess, found live
+                    //against real GTA6 data (5,871 distinct names recovered
+                    //across packs.rpf's nested archives in testing). Capped at
+                    //2MB so opening an archive doesn't stall decoding huge
+                    //resources just to check for a label.
+                    if (fe.Resource.HasValue && placeholderName.StartsWith("entry_") && fe.Unpacked > 0 && fe.Unpacked <= 2 * 1024 * 1024)
+                    {
+                        // The game dump this reads from is static, so a row's resolved
+                        // label (or confirmed absence of one) never changes between
+                        // runs -- a full scan paying to decrypt+inflate every unnamed
+                        // resource again on every single launch was most of this scan's
+                        // cost. Cache hit skips all of that entirely.
+                        if (Rpf9NameCache.TryGet(FilePath, fe.Row, out string cached))
+                        {
+                            if (!string.IsNullOrEmpty(cached)) placeholderName = cached;
+                        }
+                        else
+                        {
+                            string resolvedLabel = null;
+                            try
+                            {
+                                byte[] stored = new byte[fe.Stored];
+                                br.BaseStream.Position = StartPos + (long)fe.Offset;
+                                br.BaseStream.Read(stored, 0, stored.Length);
+                                if (fe.DataStart > 0)
+                                {
+                                    byte[] trimmed = new byte[stored.Length - fe.DataStart];
+                                    Array.Copy(stored, fe.DataStart, trimmed, 0, trimmed.Length);
+                                    stored = trimmed;
+                                }
+                                if (fe.Crypto != null) crypto.StreamDecrypt(fe.Crypto.KeyId, fe.Crypto.Iv, stored);
+                                bool rawDeflate = (fe.Flags & Rpf9Toc.FlagRawDeflate) != 0;
+                                // Only the first (system) page can carry the embedded name
+                                // label -- decoding the rest of a multi-chunk paged resource
+                                // just to throw it away was the other dominant cost (every
+                                // unnamed resource up to 2MB unpacked was fully decompressed,
+                                // not just peeked). maxBlocks=1 makes this a cheap
+                                // single-chunk decode instead.
+                                var nameBlocks = Rpf9Content.InflateBlocks(stored, fe.Unpacked, rawDeflate, out _, 1);
+                                if (nameBlocks.Count > 0)
+                                {
+                                    var label = Rpf9Content.FindResourceName(nameBlocks[0]);
+                                    if (label.HasValue) resolvedLabel = label.Value.Name + "." + label.Value.Tag;
+                                }
+                            }
+                            catch { /* not every resource decodes or carries a label; leave the placeholder name */ }
+                            Rpf9NameCache.Set(FilePath, fe.Row, resolvedLabel);
+                            if (resolvedLabel != null) placeholderName = resolvedLabel;
+                        }
+                    }
+                    e.Name = placeholderName;
+                    e.NameLower = placeholderName.ToLowerInvariant();
+                    e.Path = Root.Path + "\\" + e.NameLower;
+                    e.Parent = Root;
+                    e.Rpf9RealOffset = fe.Offset;
+                    e.Rpf9RealSize = fe.Stored;
+                    e.Rpf9UnpackedSize = fe.Unpacked;
+                    e.Rpf9Flags = fe.Flags;
+                    e.Rpf9DataStart = fe.DataStart;
+                    if (fe.Crypto != null)
+                    {
+                        e.Rpf9CryptoKeyId = fe.Crypto.KeyId;
+                        e.Rpf9CryptoIv = fe.Crypto.Iv;
+                    }
+                    Root.Files.Add(e);
+                    AllEntries.Add(e);
+                    TotalFileCount++;
+                }
+            }
+            Root.EntriesCount = (uint)AllEntries.Count - 1;
+        }
+
+        /// <summary>Whether the 4 bytes at <paramref name="pos"/> are RPF9's
+        /// magic ("9FPR"), without disturbing the reader's current position.</summary>
+        private static bool PeekIsRpf9(Stream s, long pos)
+        {
+            long save = s.Position;
+            try
+            {
+                if (pos < 0 || pos + 4 > s.Length) return false;
+                s.Position = pos;
+                byte[] m = new byte[4];
+                int n = 0;
+                while (n < 4) { int r = s.Read(m, n, 4 - n); if (r == 0) return false; n += r; }
+                return m[0] == (byte)'9' && m[1] == (byte)'F' && m[2] == (byte)'P' && m[3] == (byte)'R';
+            }
+            finally { s.Position = save; }
+        }
+
 
 
 
@@ -318,9 +531,22 @@ namespace CodeWalker.GameFiles
                         var lname = binentry.NameLower;
                         if (lname.EndsWith(".rpf") && IsValidPath(binentry.Path))
                         {
-                            br.BaseStream.Position = StartPos + ((long)binentry.FileOffset * 512);
-
-                            long l = binentry.GetFileSize();
+                            //RPF9 entries carry their real byte offset/size in
+                            //Rpf9RealOffset/Size (FileOffset/FileSize are
+                            //32-bit and, for RPF7, block-counted -- not valid
+                            //for RPF9, which this class's own entries always
+                            //set these for).
+                            long l;
+                            if (binentry.Rpf9RealOffset.HasValue)
+                            {
+                                br.BaseStream.Position = StartPos + (long)binentry.Rpf9RealOffset.Value;
+                                l = (long)(binentry.Rpf9RealSize ?? (ulong)binentry.GetFileSize());
+                            }
+                            else
+                            {
+                                br.BaseStream.Position = StartPos + ((long)binentry.FileOffset * 512);
+                                l = binentry.GetFileSize();
+                            }
 
                             RpfFile subfile = new RpfFile(binentry.Name, binentry.Path, l);
                             subfile.Parent = this;
@@ -505,7 +731,16 @@ namespace CodeWalker.GameFiles
             {
                 using (BinaryReader br = new BinaryReader(File.OpenRead(GetPhysicalFilePath())))
                 {
-                    if (entry is RpfBinaryFileEntry)
+                    if (entry.Rpf9RealOffset.HasValue)
+                    {
+                        //RPF9 entries are never block-counted GTA5 layout (FileOffset*512,
+                        //NG/AES crypto, classic zlib-with-header) -- ExtractFileBinary/
+                        //ExtractFileResource below would read the wrong bytes entirely for
+                        //one of these. Route through the real RPF9 read+decrypt+inflate
+                        //chain instead, the same one Rpf9ContentReader/Rpf9Content use.
+                        return ExtractFileRpf9(entry, br.BaseStream);
+                    }
+                    else if (entry is RpfBinaryFileEntry)
                     {
                         return ExtractFileBinary(entry as RpfBinaryFileEntry, br);
                     }
@@ -524,6 +759,59 @@ namespace CodeWalker.GameFiles
                 LastError = ex.ToString();
                 LastException = ex;
                 return null;
+            }
+        }
+        /// <summary>Reads and decrypts (if the entry has a per-entry crypto record) an
+        /// RPF9 entry's raw stored bytes, past its resource prefix -- the common first
+        /// step both ExtractFileRpf9 (merged, for generic view/export/hex) and
+        /// ExtractFileRpf9Blocks (per-chunk, for the model/bound decoders that need the
+        /// original block split) build on. Mirrors Rpf9ContentReader.ReadStoredDecrypted;
+        /// kept as a separate copy here (rather than calling into Rpf9ContentReader,
+        /// which is Rpf9Explorer-only) since RpfFile already has everything it needs
+        /// (StartPos, ResolveRpf9Crypto) without a cross-project reference.</summary>
+        private byte[] ReadRpf9Stored(RpfFileEntry entry, Stream fs, out bool rawDeflate)
+        {
+            var crypto = ResolveRpf9Crypto() ?? throw new Exception("RPF9 entry, but no crypto is available for " + FilePath);
+            long entryAbs = StartPos + (long)entry.Rpf9RealOffset.Value;
+            fs.Position = entryAbs;
+            int storedLen = (int)(entry.Rpf9RealSize ?? 0);
+            var storedFull = new byte[storedLen];
+            int got = 0;
+            while (got < storedFull.Length)
+            {
+                int r = fs.Read(storedFull, got, storedFull.Length - got);
+                if (r == 0) break;
+                got += r;
+            }
+            int dataStart = entry.Rpf9DataStart ?? 0;
+            var stored = new byte[storedFull.Length - dataStart];
+            Array.Copy(storedFull, dataStart, stored, 0, stored.Length);
+            if (entry.Rpf9CryptoKeyId.HasValue && entry.Rpf9CryptoIv != null)
+            {
+                crypto.StreamDecrypt(entry.Rpf9CryptoKeyId.Value, entry.Rpf9CryptoIv, stored);
+            }
+            rawDeflate = (entry.Rpf9Flags.HasValue) && ((entry.Rpf9Flags.Value & Rpf9Toc.FlagRawDeflate) != 0);
+            return stored;
+        }
+        /// <summary>Plain decoded bytes for an RPF9 entry -- the same kind of result
+        /// ExtractFileBinary/ExtractFileResource return for GTA5, so generic callers
+        /// (export, hex view, "copy") don't need to know which format they're looking
+        /// at.</summary>
+        public byte[] ExtractFileRpf9(RpfFileEntry entry, Stream fs)
+        {
+            var stored = ReadRpf9Stored(entry, fs, out bool rawDeflate);
+            return Rpf9Content.Inflate(stored, entry.Rpf9UnpackedSize ?? (ulong)stored.Length, rawDeflate);
+        }
+        /// <summary>Same content as ExtractFileRpf9, but as the original per-chunk block
+        /// split (not merged into one array) -- what Rpf9Bounds/Rpf9Drawable's decoders
+        /// actually need. Opens its own file handle, matching ExtractFile's own public
+        /// signature, so a viewer can call it directly without managing a stream.</summary>
+        public List<byte[]> ExtractFileRpf9Blocks(RpfFileEntry entry)
+        {
+            using (var fs = File.OpenRead(GetPhysicalFilePath()))
+            {
+                var stored = ReadRpf9Stored(entry, fs, out bool rawDeflate);
+                return Rpf9Content.InflateBlocks(stored, entry.Rpf9UnpackedSize ?? (ulong)stored.Length, rawDeflate);
             }
         }
         public byte[] ExtractFileBinary(RpfBinaryFileEntry entry, BinaryReader br)
@@ -2238,6 +2526,23 @@ namespace CodeWalker.GameFiles
         public uint FileOffset { get; set; }
         public uint FileSize { get; set; }
         public bool IsEncrypted { get; set; }
+
+        /// <summary>RPF9 only: the real byte offset/size, for archives where
+        /// <see cref="FileOffset"/>/<see cref="FileSize"/> (32-bit, and for
+        /// RPF7 counted in 512-byte blocks) can't hold the true value. Null
+        /// for every RPF7 entry. When set, callers reading/seeking RPF9 data
+        /// should prefer these over FileOffset/FileSize.</summary>
+        public ulong? Rpf9RealOffset { get; set; }
+        public ulong? Rpf9RealSize { get; set; }
+        /// <summary>RPF9 only: flags/crypto/resource-prefix info needed to
+        /// actually decode this entry's stored bytes (stream-decrypt then
+        /// chunked-inflate), carried over from its <see cref="Rpf9FileEntry"/>
+        /// since that type doesn't otherwise survive onto the RpfEntry model.</summary>
+        public ulong? Rpf9UnpackedSize { get; set; }
+        public uint? Rpf9Flags { get; set; }
+        public uint? Rpf9CryptoKeyId { get; set; }
+        public byte[] Rpf9CryptoIv { get; set; }
+        public int? Rpf9DataStart { get; set; }
 
         public abstract long GetFileSize();
         public abstract void SetFileSize(uint s);

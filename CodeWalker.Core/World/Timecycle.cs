@@ -38,6 +38,7 @@ namespace CodeWalker.World
             XmlDocument timexml = rpfman.GetFileXml(filename);
 
             XmlElement time = timexml.DocumentElement;
+            if (time == null) return; // no GTA5 common.rpf loaded (eg. a GTA6-only folder) -- GetFileXml returns an empty doc, not null, on a missing file
             XmlNode suninfo = time.SelectSingleNode("suninfo");
             XmlNode mooninfo = time.SelectSingleNode("mooninfo");
             XmlNodeList samples = time.SelectNodes("sample");
