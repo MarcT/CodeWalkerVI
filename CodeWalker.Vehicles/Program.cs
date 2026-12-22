@@ -18,7 +18,8 @@ namespace CodeWalker.Vehicles
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new VehicleForm());
+            if (!GTAFolder.UpdateGTAFolder(true)) return; //the D3D12 forms rely on the launcher to resolve the GTA folder
+            Application.Run(new Forms.VehicleForm12());
 
             GTAFolder.UpdateSettings();
         }

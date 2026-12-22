@@ -40,6 +40,12 @@ namespace CodeWalker.Rendering
         public void CleanupScene()
         {
         }
+        public void DeviceLost()
+        {
+        }
+        public void DeviceRestored()
+        {
+        }
         public void RenderScene(ID3D12GraphicsCommandList commandList)
         {
             //intentionally blank -- Phase 1 checkpoint is just the clear colour.

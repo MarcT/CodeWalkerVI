@@ -94,11 +94,11 @@ namespace CodeWalker
                 }
                 else if (vehiclesmode)
                 {
-                    Application.Run(new VehicleForm());
+                    Application.Run(new Forms.VehicleForm12());
                 }
                 else if (pedsmode)
                 {
-                    Application.Run(new PedsForm());
+                    Application.Run(new Forms.PedsForm12());
                 }
                 else
                 {

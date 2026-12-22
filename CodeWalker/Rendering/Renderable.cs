@@ -10,6 +10,8 @@ using Buffer = SharpDX.Direct3D11.Buffer;
 using CodeWalker.World;
 using SharpDX.Direct3D;
 using SharpDX;
+using Vortice.Direct3D12;
+using Vortice.DXGI;
 
 namespace CodeWalker.Rendering
 {
@@ -385,6 +387,44 @@ namespace CodeWalker.Rendering
                     foreach (var geom in model.Geometries)
                     {
                         geom.Unload();
+                    }
+                }
+            }
+            LoadQueued = false;
+        }
+
+        //D3D12 counterparts of Load(Device)/Unload() above -- can't override Load/Unload
+        //since RenderableCacheItem<DrawableBase>'s abstract members are D3D11-typed
+        //(SharpDX.Direct3D11.Device), so these are new methods sitting alongside them.
+        //RenderableCache<,> integration itself is still Phase 4 (Renderer.cs) scope --
+        //this just gives something to call once that wiring exists.
+        public void Load12()
+        {
+            if (AllModels != null)
+            {
+                foreach (var model in AllModels)
+                {
+                    if (model.Geometries == null) continue;
+                    foreach (var geom in model.Geometries)
+                    {
+                        geom.Load12();
+                    }
+                }
+            }
+            IsLoaded = true;
+        }
+
+        public void Unload12()
+        {
+            IsLoaded = false;
+            if (AllModels != null)
+            {
+                foreach (var model in AllModels)
+                {
+                    if (model.Geometries == null) continue;
+                    foreach (var geom in model.Geometries)
+                    {
+                        geom.Unload12();
                     }
                 }
             }
@@ -816,6 +856,18 @@ namespace CodeWalker.Rendering
         public Buffer VertexBuffer { get; set; }
         public Buffer IndexBuffer { get; set; }
         public VertexBufferBinding VBBinding;
+
+        //D3D12 counterparts (additive, alongside the D3D11 fields above -- see
+        //Load12/Unload12/Render12/RenderInstanced12). RenderableTextures12 isn't
+        //populated here -- the lookup/cache logic that fills RenderableTextures
+        //lives in Renderer.cs (unported, Phase 4), so this stays empty until then.
+        public ID3D12Resource VertexBuffer12 { get; set; }
+        public ID3D12Resource IndexBuffer12 { get; set; }
+        VertexBufferView vbview12;
+        IndexBufferView ibview12;
+        public RenderableTexture12[] RenderableTextures12;
+        public RenderableTexture12[] RenderableTexturesHD12;
+
         public DrawableGeometry DrawableGeom;
         public VertexType VertexType { get; set; }
         public int VertexStride { get; set; }
@@ -1079,6 +1131,8 @@ namespace CodeWalker.Rendering
                     TexturesHD = new Texture[texs.Count];
                     RenderableTextures = new RenderableTexture[texs.Count]; //these will get populated at render time.
                     RenderableTexturesHD = new RenderableTexture[texs.Count]; //these will get populated at render time.
+                    RenderableTextures12 = new RenderableTexture12[texs.Count]; //D3D12 counterparts, same lazy-populate-at-render-time pattern
+                    RenderableTexturesHD12 = new RenderableTexture12[texs.Count];
                 }
             }
 
@@ -1206,6 +1260,71 @@ namespace CodeWalker.Rendering
                 RenderableTexturesHD = null;
             }
 
+        }
+
+        public unsafe void Load12()
+        {
+            var vbytes = DrawableGeom.VertexData.VertexBytes;
+            if ((vbytes != null) && (vbytes.Length > 0))
+            {
+                VertexBuffer12 = D3D12Utility.CreateUploadBuffer(vbytes.Length);
+                var vptr = VertexBuffer12.Map<byte>(0);
+                vbytes.AsSpan().CopyTo(new Span<byte>(vptr, vbytes.Length));
+                VertexBuffer12.Unmap(0);
+                vbview12 = new VertexBufferView(VertexBuffer12.GPUVirtualAddress, (uint)vbytes.Length, (uint)VertexStride);
+            }
+
+            var indices = DrawableGeom.IndexBuffer?.Indices;
+            if ((indices != null) && (indices.Length > 0))
+            {
+                int ibsize = indices.Length * sizeof(ushort);
+                IndexBuffer12 = D3D12Utility.CreateUploadBuffer(ibsize);
+                var iptr = IndexBuffer12.Map<ushort>(0);
+                indices.AsSpan().CopyTo(new Span<ushort>(iptr, indices.Length));
+                IndexBuffer12.Unmap(0);
+                ibview12 = new IndexBufferView(IndexBuffer12.GPUVirtualAddress, (uint)ibsize, Format.R16_UInt);
+            }
+        }
+
+        public void Unload12()
+        {
+            VertexBuffer12?.Dispose();
+            VertexBuffer12 = null;
+            IndexBuffer12?.Dispose();
+            IndexBuffer12 = null;
+
+            RenderableTextures12 = null;
+            RenderableTexturesHD12 = null;
+        }
+
+        public void Render12(ID3D12GraphicsCommandList commandList)
+        {
+            if ((VertexBuffer12 == null) || (IndexBuffer12 == null)) return;
+
+            commandList.IASetPrimitiveTopology(ToVortice(Topology));
+            commandList.IASetVertexBuffers(0, vbview12);
+            commandList.IASetIndexBuffer(ibview12);
+            commandList.DrawIndexedInstanced((uint)IndexCount, 1, 0, 0, 0);
+        }
+
+        public void RenderInstanced12(ID3D12GraphicsCommandList commandList, int instCount)
+        {
+            if ((VertexBuffer12 == null) || (IndexBuffer12 == null)) return;
+
+            commandList.IASetPrimitiveTopology(ToVortice(Topology));
+            commandList.IASetVertexBuffers(0, vbview12);
+            commandList.IASetIndexBuffer(ibview12);
+            commandList.DrawIndexedInstanced((uint)IndexCount, (uint)instCount, 0, 0, 0);
+        }
+
+        static Vortice.Direct3D.PrimitiveTopology ToVortice(SharpDX.Direct3D.PrimitiveTopology t)
+        {
+            switch (t)
+            {
+                case SharpDX.Direct3D.PrimitiveTopology.LineList: return Vortice.Direct3D.PrimitiveTopology.LineList;
+                case SharpDX.Direct3D.PrimitiveTopology.PointList: return Vortice.Direct3D.PrimitiveTopology.PointList;
+                default: return Vortice.Direct3D.PrimitiveTopology.TriangleList;
+            }
         }
 
         public void Render(DeviceContext context)
@@ -1468,6 +1587,22 @@ namespace CodeWalker.Rendering
             }
             LoadQueued = false;
         }
+
+        public GpuSBuffer12<rage__fwGrassInstanceListDef__InstanceData> GrassInstanceBuffer12 { get; set; }
+
+        public void Load12()
+        {
+            if ((GrassInstanceData != null) && (GrassInstanceData.Length > 0))
+            {
+                GrassInstanceBuffer12 = new GpuSBuffer12<rage__fwGrassInstanceListDef__InstanceData>(GrassInstanceData);
+            }
+        }
+
+        public void Unload12()
+        {
+            GrassInstanceBuffer12?.Dispose();
+            GrassInstanceBuffer12 = null;
+        }
     }
 
 
@@ -1597,6 +1732,24 @@ namespace CodeWalker.Rendering
                 CapsBuffer = null;
             }
         }
+
+        public GpuSBuffer12<LODLight> PointsBuffer12 { get; set; }
+        public GpuSBuffer12<LODLight> SpotsBuffer12 { get; set; }
+        public GpuSBuffer12<LODLight> CapsBuffer12 { get; set; }
+
+        public void Load12()
+        {
+            if ((Points != null) && (Points.Length > 0)) PointsBuffer12 = new GpuSBuffer12<LODLight>(Points);
+            if ((Spots != null) && (Spots.Length > 0)) SpotsBuffer12 = new GpuSBuffer12<LODLight>(Spots);
+            if ((Caps != null) && (Caps.Length > 0)) CapsBuffer12 = new GpuSBuffer12<LODLight>(Caps);
+        }
+
+        public void Unload12()
+        {
+            PointsBuffer12?.Dispose(); PointsBuffer12 = null;
+            SpotsBuffer12?.Dispose(); SpotsBuffer12 = null;
+            CapsBuffer12?.Dispose(); CapsBuffer12 = null;
+        }
     }
 
     public class RenderableDistantLODLights : RenderableCacheItem<YmapDistantLODLights>
@@ -1656,6 +1809,23 @@ namespace CodeWalker.Rendering
                 InstanceBuffer.Dispose();
                 InstanceBuffer = null;
             }
+        }
+
+        public GpuSBuffer12<DistLODLight> InstanceBuffer12 { get; set; }
+        public RenderableTexture12 Texture12 { get; set; } //not populated here -- Phase 4 (Renderer.cs/RenderableCache)
+
+        public void Load12()
+        {
+            if ((InstanceData != null) && (InstanceData.Length > 0))
+            {
+                InstanceBuffer12 = new GpuSBuffer12<DistLODLight>(InstanceData);
+            }
+        }
+
+        public void Unload12()
+        {
+            InstanceBuffer12?.Dispose();
+            InstanceBuffer12 = null;
         }
 
     }
@@ -1754,6 +1924,63 @@ namespace CodeWalker.Rendering
                 NodeBuffer.Dispose();
                 NodeBuffer = null;
             }
+        }
+
+        public ID3D12Resource PathVertexBuffer12 { get; set; }
+        public ID3D12Resource TriangleVertexBuffer12 { get; set; }
+        public GpuSBuffer12<Vector4> NodeBuffer12 { get; set; }
+        VertexBufferView pathVbView12;
+        VertexBufferView triangleVbView12;
+
+        public unsafe void Load12()
+        {
+            if ((PathVertices != null) && (PathVertices.Length > 0))
+            {
+                int size = PathVertices.Length * VertexStride;
+                PathVertexBuffer12 = D3D12Utility.CreateUploadBuffer(size);
+                var ptr = PathVertexBuffer12.Map<EditorVertex>(0);
+                PathVertices.AsSpan().CopyTo(new Span<EditorVertex>(ptr, PathVertices.Length));
+                PathVertexBuffer12.Unmap(0);
+                pathVbView12 = new VertexBufferView(PathVertexBuffer12.GPUVirtualAddress, (uint)size, (uint)VertexStride);
+            }
+
+            if ((TriangleVertices != null) && (TriangleVertices.Length > 0))
+            {
+                int size = TriangleVertices.Length * VertexStride;
+                TriangleVertexBuffer12 = D3D12Utility.CreateUploadBuffer(size);
+                var ptr = TriangleVertexBuffer12.Map<EditorVertex>(0);
+                TriangleVertices.AsSpan().CopyTo(new Span<EditorVertex>(ptr, TriangleVertices.Length));
+                TriangleVertexBuffer12.Unmap(0);
+                triangleVbView12 = new VertexBufferView(TriangleVertexBuffer12.GPUVirtualAddress, (uint)size, (uint)VertexStride);
+            }
+
+            if ((Nodes != null) && (Nodes.Length > 0))
+            {
+                NodeBuffer12 = new GpuSBuffer12<Vector4>(Nodes);
+            }
+        }
+
+        public void Unload12()
+        {
+            PathVertexBuffer12?.Dispose(); PathVertexBuffer12 = null;
+            TriangleVertexBuffer12?.Dispose(); TriangleVertexBuffer12 = null;
+            NodeBuffer12?.Dispose(); NodeBuffer12 = null;
+        }
+
+        public void RenderPath12(ID3D12GraphicsCommandList commandList)
+        {
+            if ((PathVertexBuffer12 == null) || (PathVertexCount <= 0)) return;
+            commandList.IASetPrimitiveTopology(Vortice.Direct3D.PrimitiveTopology.LineList);
+            commandList.IASetVertexBuffers(0, pathVbView12);
+            commandList.DrawInstanced((uint)PathVertexCount, 1, 0, 0);
+        }
+
+        public void RenderTriangles12(ID3D12GraphicsCommandList commandList)
+        {
+            if ((TriangleVertexBuffer12 == null) || (TriangleVertexCount <= 0)) return;
+            commandList.IASetPrimitiveTopology(Vortice.Direct3D.PrimitiveTopology.TriangleList);
+            commandList.IASetVertexBuffers(0, triangleVbView12);
+            commandList.DrawInstanced((uint)TriangleVertexCount, 1, 0, 0);
         }
     }
 
@@ -1884,6 +2111,48 @@ namespace CodeWalker.Rendering
             context.InputAssembler.SetIndexBuffer(IndexBuffer, SharpDX.DXGI.Format.R32_UInt, 0);
 
             context.DrawIndexed(IndexCount, 0, 0);
+        }
+
+        public ID3D12Resource VertexBuffer12 { get; set; }
+        public ID3D12Resource IndexBuffer12 { get; set; }
+        VertexBufferView vbView12;
+        IndexBufferView ibView12;
+
+        public unsafe void Load12()
+        {
+            if ((Vertices != null) && (Vertices.Length > 0))
+            {
+                int size = Vertices.Length * VertexStride;
+                VertexBuffer12 = D3D12Utility.CreateUploadBuffer(size);
+                var ptr = VertexBuffer12.Map<VertexTypePCT>(0);
+                Vertices.AsSpan().CopyTo(new Span<VertexTypePCT>(ptr, Vertices.Length));
+                VertexBuffer12.Unmap(0);
+                vbView12 = new VertexBufferView(VertexBuffer12.GPUVirtualAddress, (uint)size, (uint)VertexStride);
+            }
+            if ((Indices != null) && (Indices.Length > 0))
+            {
+                int size = Indices.Length * sizeof(uint);
+                IndexBuffer12 = D3D12Utility.CreateUploadBuffer(size);
+                var ptr = IndexBuffer12.Map<uint>(0);
+                Indices.AsSpan().CopyTo(new Span<uint>(ptr, Indices.Length));
+                IndexBuffer12.Unmap(0);
+                ibView12 = new IndexBufferView(IndexBuffer12.GPUVirtualAddress, (uint)size, Format.R32_UInt);
+            }
+        }
+
+        public void Unload12()
+        {
+            VertexBuffer12?.Dispose(); VertexBuffer12 = null;
+            IndexBuffer12?.Dispose(); IndexBuffer12 = null;
+        }
+
+        public void Render12(ID3D12GraphicsCommandList commandList)
+        {
+            if ((VertexBuffer12 == null) || (IndexBuffer12 == null)) return;
+            commandList.IASetPrimitiveTopology(Vortice.Direct3D.PrimitiveTopology.TriangleList);
+            commandList.IASetVertexBuffers(0, vbView12);
+            commandList.IASetIndexBuffer(ibView12);
+            commandList.DrawIndexedInstanced((uint)IndexCount, 1, 0, 0, 0);
         }
 
     }
@@ -2018,6 +2287,30 @@ namespace CodeWalker.Rendering
         public override string ToString()
         {
             return Key.ToString();
+        }
+
+        public void Load12()
+        {
+            if (Geometries != null)
+            {
+                foreach (var geom in Geometries)
+                {
+                    if (geom == null) continue;
+                    geom.Load12();
+                }
+            }
+        }
+
+        public void Unload12()
+        {
+            if (Geometries != null)
+            {
+                foreach (var geom in Geometries)
+                {
+                    if (geom == null) continue;
+                    geom.Unload12();
+                }
+            }
         }
     }
 
@@ -2428,6 +2721,48 @@ namespace CodeWalker.Rendering
                 CylinderBuffer.Dispose();
                 CylinderBuffer = null;
             }
+        }
+
+        public ID3D12Resource VertexBuffer12 { get; set; }
+        VertexBufferView vbView12b;
+        public GpuSBuffer12<RenderableBox> BoxBuffer12 { get; set; }
+        public GpuSBuffer12<RenderableSphere> SphereBuffer12 { get; set; }
+        public GpuSBuffer12<RenderableCapsule> CapsuleBuffer12 { get; set; }
+        public GpuSBuffer12<RenderableCylinder> CylinderBuffer12 { get; set; }
+
+        public unsafe void Load12()
+        {
+            if ((Vertices != null) && (Vertices.Length > 0))
+            {
+                int size = Vertices.Length * VertexStride;
+                VertexBuffer12 = D3D12Utility.CreateUploadBuffer(size);
+                var ptr = VertexBuffer12.Map<VertexTypeDefault>(0);
+                Vertices.AsSpan().CopyTo(new Span<VertexTypeDefault>(ptr, Vertices.Length));
+                VertexBuffer12.Unmap(0);
+                vbView12b = new VertexBufferView(VertexBuffer12.GPUVirtualAddress, (uint)size, (uint)VertexStride);
+            }
+
+            if ((Boxes != null) && (Boxes.Length > 0)) BoxBuffer12 = new GpuSBuffer12<RenderableBox>(Boxes);
+            if ((Spheres != null) && (Spheres.Length > 0)) SphereBuffer12 = new GpuSBuffer12<RenderableSphere>(Spheres);
+            if ((Capsules != null) && (Capsules.Length > 0)) CapsuleBuffer12 = new GpuSBuffer12<RenderableCapsule>(Capsules);
+            if ((Cylinders != null) && (Cylinders.Length > 0)) CylinderBuffer12 = new GpuSBuffer12<RenderableCylinder>(Cylinders);
+        }
+
+        public void Unload12()
+        {
+            VertexBuffer12?.Dispose(); VertexBuffer12 = null;
+            BoxBuffer12?.Dispose(); BoxBuffer12 = null;
+            SphereBuffer12?.Dispose(); SphereBuffer12 = null;
+            CapsuleBuffer12?.Dispose(); CapsuleBuffer12 = null;
+            CylinderBuffer12?.Dispose(); CylinderBuffer12 = null;
+        }
+
+        public void RenderTriangles12(ID3D12GraphicsCommandList commandList)
+        {
+            if (VertexBuffer12 == null) return;
+            commandList.IASetPrimitiveTopology(Vortice.Direct3D.PrimitiveTopology.TriangleList);
+            commandList.IASetVertexBuffers(0, vbView12b);
+            commandList.DrawInstanced((uint)VertexCount, 1, 0, 0);
         }
 
         public void RenderTriangles(DeviceContext context)

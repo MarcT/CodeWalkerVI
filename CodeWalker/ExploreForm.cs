@@ -1816,34 +1816,56 @@ namespace CodeWalker
         {
             var nl = e?.NameLower ?? "";
             var fe = Path.GetExtension(nl);
-            ModelForm f = new ModelForm(this);
-            f.Show();
             switch (fe)
             {
                 case ".ydr":
+                {
+                    ModelForm12 f = new ModelForm12(GetFileCache());
+                    f.Show(this);
                     var ydr = RpfFile.GetFile<YdrFile>(e, data);
                     f.LoadModel(ydr);
                     break;
+                }
                 case ".ydd":
+                {
+                    ModelForm12 f = new ModelForm12(GetFileCache());
+                    f.Show(this);
                     var ydd = RpfFile.GetFile<YddFile>(e, data);
                     f.LoadModels(ydd);
                     break;
+                }
                 case ".yft":
+                {
+                    ModelForm12 f = new ModelForm12(GetFileCache());
+                    f.Show(this);
                     var yft = RpfFile.GetFile<YftFile>(e, data);
                     f.LoadModel(yft);
                     break;
+                }
                 case ".ybn":
+                {
+                    ModelForm12 f = new ModelForm12(GetFileCache());
+                    f.Show(this);
                     var ybn = RpfFile.GetFile<YbnFile>(e, data);
                     f.LoadModel(ybn);
                     break;
+                }
                 case ".ypt":
+                {
+                    ModelForm12 f = new ModelForm12(GetFileCache());
+                    f.Show(this);
                     var ypt = RpfFile.GetFile<YptFile>(e, data);
                     f.LoadParticles(ypt);
                     break;
+                }
                 case ".ynv":
+                {
+                    ModelForm12 f = new ModelForm12(GetFileCache());
+                    f.Show(this);
                     var ynv = RpfFile.GetFile<YnvFile>(e, data);
                     f.LoadNavmesh(ynv);
                     break;
+                }
             }
         }
         private void ViewCut(string name, string path, byte[] data, RpfFileEntry e)
@@ -4516,6 +4538,16 @@ namespace CodeWalker
         private void ToolsAssetConverterMenu_Click(object sender, EventArgs e)
         {
             ConvertAssetsForm f = new ConvertAssetsForm();
+            f.Show(this);
+        }
+
+        private void ToolsD3D12WorldViewerMenu_Click(object sender, EventArgs e)
+        {
+            //checkpoint form for the D3D12 migration's WorldForm port -- not a
+            //real menu entry users should rely on yet (WorldForm itself stays
+            //on D3D11 in production until this is stable). Opens streaming
+            //world at (0,0,0), WASD+left-drag free-fly, no editing UI.
+            CodeWalker.Forms.WorldForm12 f = new CodeWalker.Forms.WorldForm12();
             f.Show(this);
         }
 

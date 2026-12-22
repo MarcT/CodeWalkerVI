@@ -76,6 +76,7 @@
             this.ToolsJenkGenMenu = new System.Windows.Forms.ToolStripMenuItem();
             this.ToolsJenkIndMenu = new System.Windows.Forms.ToolStripMenuItem();
             this.ToolsAssetConverterMenu = new System.Windows.Forms.ToolStripMenuItem();
+            this.ToolsD3D12WorldViewerMenu = new System.Windows.Forms.ToolStripMenuItem();
             this.OptionsMenu = new System.Windows.Forms.ToolStripMenuItem();
             this.OptionsStartInEditModeMenu = new System.Windows.Forms.ToolStripMenuItem();
             this.OptionsStartInFolderMenu = new System.Windows.Forms.ToolStripMenuItem();
@@ -517,7 +518,8 @@
             this.ToolsRpfBrowserMenu,
             this.ToolsJenkGenMenu,
             this.ToolsJenkIndMenu,
-            this.ToolsAssetConverterMenu});
+            this.ToolsAssetConverterMenu,
+            this.ToolsD3D12WorldViewerMenu});
             this.ToolsMenu.Name = "ToolsMenu";
             this.ToolsMenu.Size = new System.Drawing.Size(46, 20);
             this.ToolsMenu.Text = "Tools";
@@ -563,7 +565,14 @@
             this.ToolsAssetConverterMenu.Size = new System.Drawing.Size(161, 22);
             this.ToolsAssetConverterMenu.Text = "Asset Converter";
             this.ToolsAssetConverterMenu.Click += new System.EventHandler(this.ToolsAssetConverterMenu_Click);
-            // 
+            //
+            // ToolsD3D12WorldViewerMenu
+            //
+            this.ToolsD3D12WorldViewerMenu.Name = "ToolsD3D12WorldViewerMenu";
+            this.ToolsD3D12WorldViewerMenu.Size = new System.Drawing.Size(161, 22);
+            this.ToolsD3D12WorldViewerMenu.Text = "D3D12 World Viewer (test)";
+            this.ToolsD3D12WorldViewerMenu.Click += new System.EventHandler(this.ToolsD3D12WorldViewerMenu_Click);
+            //
             // OptionsMenu
             // 
             this.OptionsMenu.DropDownItems.AddRange(new System.Windows.Forms.ToolStripItem[] {
@@ -1519,6 +1528,7 @@
         private System.Windows.Forms.ToolStripMenuItem FileConfigureGameMenu;
         private System.Windows.Forms.ToolStripSeparator toolStripSeparator14;
         private System.Windows.Forms.ToolStripMenuItem ToolsAssetConverterMenu;
+        private System.Windows.Forms.ToolStripMenuItem ToolsD3D12WorldViewerMenu;
         private System.Windows.Forms.Button CopyToModsFolderButton;
     }
 }
